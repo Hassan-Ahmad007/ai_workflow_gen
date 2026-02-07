@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>AI Workflow Gen</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-gray-50 min-h-screen p-8">
+    <div class="max-w-4xl mx-auto bg-white p-8 rounded-xl shadow-md">
+        <h1 class="text-3xl font-bold text-blue-600 mb-2">AI Workflow Generator</h1>
+        <p class="text-gray-600 mb-6">Type your business requirement below to generate a blueprint.</p>
+        
+        <textarea id="prompt" class="w-full p-4 border rounded-lg h-32 mb-4" placeholder="e.g., When a new employee joins, send a welcome email and alert HR on Slack."></textarea>
+        
+        <button onclick="generate()" id="btn" class="bg-blue-600 text-white px-6 py-3 rounded-lg hover:bg-blue-700 transition">Generate Workflow</button>
+
+        <div id="result" class="hidden mt-8 grid grid-cols-1 md:grid-cols-2 gap-6">
+            <div class="p-4 bg-blue-50 rounded-lg">
+                <h3 class="font-bold mb-2">Process Steps</h3>
+                <ul id="steps" class="list-decimal ml-5 space-y-2"></ul>
+            </div>
+            <div class="p-4 bg-gray-900 text-green-400 rounded-lg overflow-x-auto">
+                <h3 class="font-bold mb-2 text-white">Technical Output (JSON)</h3>
+                <pre id="json" class="text-xs"></pre>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        async function generate() {
+            const btn = document.getElementById('btn');
+            const prompt = document.getElementById('prompt').value;
+            btn.innerText = "Processing...";
+            
+            const res = await fetch('/generate', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({prompt})
+            });
+            
+            const data = await res.json();
+            document.getElementById('result').classList.remove('hidden');
+            
+            // Fill Steps
+            const stepsUl = document.getElementById('steps');
+            stepsUl.innerHTML = data.steps.map(s => `<li>${s}</li>`).join('');
+            
+            // Fill JSON
+            document.getElementById('json').innerText = data.technical_json;
+            btn.innerText = "Generate Workflow";
+        }
+    </script>
+</body>
+</html>
