@@ -1,31 +1,43 @@
 import os
 import json
-import re  # <--- CRITICAL IMPORT
+import re
 import google.generativeai as genai
-from flask import Flask, render_template_string, request, jsonify
+from flask import Flask, render_template_string, request, jsonify, send_file
 from dotenv import load_dotenv
+from fpdf import FPDF
+from io import BytesIO
 
 load_dotenv()
-
 app = Flask(__name__)
 
 # --- CONFIGURATION ---
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "Enter your Gemini Api Key here")
 genai.configure(api_key=GEMINI_API_KEY)
+
+# Using the 2026 stable model found in your list
 model = genai.GenerativeModel("models/gemini-2.5-flash")
 
 SYSTEM_PROMPT = """
-You are a Business Process Expert. Convert the user requirement into a technical JSON.
-Return ONLY JSON. No conversation. No markdown.
+You are a Senior Business Architect. Generate a comprehensive automation blueprint in JSON.
+IMPORTANT: Return ONLY raw JSON. Do not include markdown tags like ```json.
+Ensure the JSON is perfectly formatted with no trailing commas.
+
 {
-  "workflow_name": "Name",
-  "steps": ["Step 1", "Step 2", "Step 3"],
-  "technical_details": {
-     "trigger": "Trigger Event",
-     "integration_points": ["App1", "App2"],
-     "logic_type": "Sequential"
+  "workflow_name": "Project Name",
+  "summary": "Short summary of value prop",
+  "phases": [
+    {
+      "name": "Phase Name",
+      "steps": [{"desc": "Step detail", "role": "System/User", "tool": "Tool Name"}]
+    }
+  ],
+  "specs": {
+    "trigger": "Event",
+    "complexity": "Low/Med/High",
+    "security": "Protocol"
   },
-  "raw_logic": "Code-like summary"
+  "risk": "Main bottleneck risk",
+  "logic": "Pseudo-code logic"
 }
 """
 
@@ -37,115 +49,211 @@ def index():
 def generate():
     user_input = request.json.get('prompt')
     if not user_input:
-        return jsonify({"error": "No input provided"}), 400
+        return jsonify({"error": "No prompt provided"}), 400
 
     try:
-        # 1. Call Gemini
         response = model.generate_content(f"{SYSTEM_PROMPT}\n\nUser Input: {user_input}")
+        raw_text = response.text.strip()
         
-        # 2. Check if the response actually has text (not blocked)
-        try:
-            raw_text = response.text.strip()
-        except ValueError:
-            # This happens if the AI blocks the response for safety
-            return jsonify({
-                "error": "AI Blocked Response",
-                "raw_ai_text": "The AI refused to answer this prompt (likely due to safety filters)."
-            }), 500
+        # Clean up any AI markdown noise
+        raw_text = raw_text.replace("```json", "").replace("```", "").strip()
         
-        # 3. Use Regex to find JSON
+        # Extract JSON using Regex
         match = re.search(r'\{.*\}', raw_text, re.DOTALL)
-        
         if match:
-            clean_json = match.group(0)
-            data = json.loads(clean_json)
-            data["raw_debug_info"] = raw_text
-            return jsonify(data)
-        else:
-            return jsonify({
-                "error": "No JSON found",
-                "raw_ai_text": raw_text 
-            }), 500
+            json_string = match.group(0)
+            # Remove trailing commas that break standard JSON parsers
+            json_string = re.sub(r',\s*([\]}])', r'\1', json_string)
             
-    except Exception as e:
-        # This will now tell you the EXACT line/reason in your VS Code terminal
-        print(f"--- SERVER ERROR: {str(e)} ---")
-        return jsonify({
-            "error": "Python Error",
-            "details": str(e)
-        }), 500
+            try:
+                data = json.loads(json_string)
+                return jsonify(data)
+            except json.JSONDecodeError as je:
+                print(f"JSON DECODE ERROR: {str(je)}")
+                return jsonify({"error": "AI returned invalid JSON formatting. Try again."}), 500
+        
+        return jsonify({"error": "No valid blueprint found in AI response"}), 500
 
-# --- THE HTML_TEMPLATE (Keep the same as the previous one) ---
+    except Exception as e:
+        print(f"SERVER ERROR: {str(e)}")
+        return jsonify({"error": str(e)}), 500
+
+@app.route('/download_pdf', methods=['POST'])
+def download_pdf():
+    try:
+        data = request.json
+        if not data:
+            return "No data provided", 400
+
+        # Initialize PDF in Portrait mode, A4 size
+        pdf = FPDF(orientation='P', unit='mm', format='A4')
+        pdf.set_auto_page_break(auto=True, margin=15)
+        pdf.add_page()
+        
+        # Define content width (A4 is 210mm wide, minus margins)
+        w = 190 
+
+        # Title
+        pdf.set_font("Helvetica", 'B', 20)
+        pdf.set_text_color(79, 70, 229)
+        pdf.cell(w, 15, str(data.get('workflow_name', 'Business Blueprint')), align='C', new_x="LMARGIN", new_y="NEXT")
+        pdf.ln(5)
+        
+        # Summary
+        pdf.set_font("Helvetica", 'B', 12)
+        pdf.set_text_color(0, 0, 0)
+        pdf.cell(w, 10, "Executive Summary", new_x="LMARGIN", new_y="NEXT")
+        pdf.set_font("Helvetica", '', 10)
+        pdf.multi_cell(w, 7, str(data.get('summary', 'No summary available.')))
+        pdf.ln(5)
+        
+        # Specs
+        pdf.set_font("Helvetica", 'B', 12)
+        pdf.cell(w, 10, "Technical Specifications", new_x="LMARGIN", new_y="NEXT")
+        pdf.set_font("Helvetica", '', 10)
+        specs = data.get('specs', {})
+        pdf.cell(w, 7, f"Trigger: {specs.get('trigger', 'N/A')}", new_x="LMARGIN", new_y="NEXT")
+        pdf.cell(w, 7, f"Complexity: {specs.get('complexity', 'N/A')}", new_x="LMARGIN", new_y="NEXT")
+        pdf.cell(w, 7, f"Security: {specs.get('security', 'N/A')}", new_x="LMARGIN", new_y="NEXT")
+        pdf.ln(5)
+
+        # Phases
+        for phase in data.get('phases', []):
+            pdf.set_font("Helvetica", 'B', 12)
+            pdf.set_fill_color(240, 240, 240)
+            # Create a header row for the phase
+            pdf.cell(w, 10, f" Phase: {phase.get('name', 'Unnamed Phase')}", fill=True, new_x="LMARGIN", new_y="NEXT")
+            pdf.set_font("Helvetica", '', 10)
+            for step in phase.get('steps', []):
+                step_text = f"- [{step.get('tool', 'Task')}] {step.get('desc', '')} ({step.get('role', 'System')})"
+                # Using explicit width 'w' prevents the "horizontal space" error
+                pdf.multi_cell(w, 7, step_text)
+            pdf.ln(3)
+
+        # Risk
+        pdf.ln(5)
+        pdf.set_font("Helvetica", 'B', 11)
+        pdf.set_text_color(185, 28, 28)
+        pdf.cell(w, 10, "Risk Assessment:", new_x="LMARGIN", new_y="NEXT")
+        pdf.set_font("Helvetica", 'I', 10)
+        pdf.multi_cell(w, 7, str(data.get('risk', 'No risks identified.')))
+
+        # Output to buffer
+        buffer = BytesIO()
+        pdf_bytes = pdf.output()
+        buffer.write(pdf_bytes)
+        buffer.seek(0)
+
+        return send_file(
+            buffer,
+            as_attachment=True,
+            download_name="Automation_Blueprint.pdf",
+            mimetype='application/pdf'
+        )
+    except Exception as e:
+        import traceback
+        print(f"PDF ERROR: {str(e)}")
+        print(traceback.format_exc())
+        return str(e), 500
+    
 HTML_TEMPLATE = """
 <!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Workflow Architect AI</title>
+    <title>Architect.AI | Workflow Generator</title>
+    
     <script src="https://cdn.tailwindcss.com"></script>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;800&display=swap" rel="stylesheet">
+    
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;600;800&display=swap" rel="stylesheet">
+    
     <style>
-        body { font-family: 'Inter', sans-serif; }
-        .glass { background: rgba(255, 255, 255, 0.95); backdrop-filter: blur(10px); }
+        /* FALLBACK CSS: In case Tailwind fails to load, the page won't look broken */
+        body { 
+            font-family: 'Plus Jakarta Sans', -apple-system, sans-serif; 
+            background-color: #f8fafc;
+            margin: 0;
+            padding: 0;
+        }
+        .hidden { display: none; }
+        
+        /* Ensure the layout doesn't collapse if Tailwind is missing */
+        main { max-width: 1100px; margin: 0 auto; padding: 20px; }
+        
+        /* Smooth scrolling for the UI */
+        html { scroll-behavior: smooth; }
     </style>
 </head>
-<body class="bg-gradient-to-br from-slate-50 to-indigo-100 min-h-screen pb-20">
-    <div class="max-w-5xl mx-auto pt-12 px-4">
-        <div class="text-center mb-10">
-            <span class="bg-indigo-100 text-indigo-700 text-xs font-bold px-3 py-1 rounded-full uppercase tracking-widest">Hackathon MVP</span>
-            <h1 class="text-5xl font-extrabold text-slate-900 mt-4 tracking-tight">AI Workflow <span class="text-indigo-600">Architect</span></h1>
-            <p class="text-slate-600 mt-3 text-lg">Turn business "ideas" into technical blueprints in seconds.</p>
+<body class="bg-slate-50 min-h-screen">
+    <nav class="bg-white border-b border-slate-200 px-8 py-4 mb-8">
+        <div class="max-w-7xl mx-auto flex justify-between items-center">
+            <h1 class="text-xl font-bold text-indigo-600">Architect.AI</h1>
+            <div class="flex gap-4 items-center">
+                <div class="text-xs font-mono bg-slate-100 px-3 py-1 rounded text-slate-500">v2.5.Flash</div>
+                <button onclick="downloadReport()" id="dl-btn" class="hidden bg-emerald-600 text-white text-xs px-4 py-2 rounded-lg font-bold hover:bg-emerald-700 transition">
+                    Download PDF
+                </button>
+            </div>
         </div>
+    </nav>
 
-        <div class="glass p-8 rounded-3xl shadow-2xl border border-white">
-            <label class="block text-sm font-semibold text-slate-700 mb-2">What process do you want to automate?</label>
-            <textarea id="prompt" class="w-full p-5 border-2 border-slate-200 rounded-2xl focus:border-indigo-500 focus:ring-4 focus:ring-indigo-100 outline-none h-32 transition-all text-slate-800 placeholder:text-slate-400" 
-                placeholder="Example: When an employee joins, send a welcome email, create a Slack account, and assign a buddy."></textarea>
-            
-            <button onclick="generate()" id="btn" class="mt-6 w-full bg-indigo-600 hover:bg-indigo-700 text-white font-bold py-5 rounded-2xl transition-all transform hover:scale-[1.01] active:scale-95 shadow-xl flex items-center justify-center gap-2">
-                <span>Build My Blueprint</span>
+    <main class="max-w-6xl mx-auto px-4">
+        <div class="bg-white rounded-3xl shadow-sm border border-slate-200 p-8 mb-8">
+            <h2 class="text-2xl font-bold text-slate-900 mb-2">Create New Blueprint</h2>
+            <p class="text-slate-500 mb-6 text-sm">Describe your business process in plain English.</p>
+            <textarea id="prompt" class="w-full p-4 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-indigo-500 outline-none h-24 mb-4" placeholder="e.g. When a client pays an invoice, update QuickBooks and send a thank you email via Gmail."></textarea>
+            <button onclick="generate()" id="btn" class="bg-indigo-600 text-white px-8 py-4 rounded-xl font-bold hover:bg-indigo-700 transition-all w-full md:w-auto flex items-center justify-center gap-2">
+                <span>Generate Blueprint</span>
             </button>
         </div>
 
-        <div id="result" class="hidden mt-12 space-y-6">
-            <div class="flex items-center gap-3">
-                <div class="h-8 w-1 bg-indigo-600 rounded-full"></div>
-                <h2 id="wf-title" class="text-2xl font-bold text-slate-800"></h2>
-            </div>
-            <div class="grid grid-cols-1 md:grid-cols-3 gap-6">
-                <div class="md:col-span-2 space-y-4">
-                    <div class="bg-white p-6 rounded-2xl shadow-md border border-slate-100">
-                        <h3 class="text-sm font-bold text-slate-400 uppercase tracking-widest mb-4">Functional Steps</h3>
-                        <ul id="steps" class="space-y-4"></ul>
-                    </div>
+        <div id="result" class="hidden space-y-6 pb-20">
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div class="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm">
+                    <p class="text-xs font-bold text-slate-400 uppercase tracking-wider">Complexity</p>
+                    <p id="stat-comp" class="text-xl font-bold text-slate-900"></p>
                 </div>
+                <div class="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm">
+                    <p class="text-xs font-bold text-slate-400 uppercase tracking-wider">Primary Trigger</p>
+                    <p id="stat-trig" class="text-xl font-bold text-slate-900"></p>
+                </div>
+                <div class="bg-indigo-600 p-6 rounded-2xl text-white shadow-lg">
+                    <p class="text-xs font-bold text-indigo-200 uppercase tracking-wider">Security Protocol</p>
+                    <p id="stat-sec" class="text-xl font-bold"></p>
+                </div>
+            </div>
+
+            <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+                <div class="lg:col-span-2 space-y-6">
+                    <div id="phases-container" class="space-y-6"></div>
+                </div>
+
                 <div class="space-y-6">
-                    <div class="bg-white p-6 rounded-2xl shadow-md border border-slate-100">
-                        <h3 class="text-sm font-bold text-indigo-400 uppercase tracking-widest mb-4">Technical Specs</h3>
-                        <div id="tech-meta" class="space-y-3"></div>
+                    <div class="bg-amber-50 p-6 rounded-2xl border border-amber-100">
+                        <h3 class="text-amber-800 font-bold mb-2 uppercase text-[10px] tracking-widest">Architect Risk Note</h3>
+                        <p id="risk-text" class="text-amber-900 text-sm italic"></p>
                     </div>
-                    <div class="bg-slate-900 p-6 rounded-2xl shadow-xl overflow-hidden">
-                        <h3 class="text-sm font-bold text-slate-500 uppercase tracking-widest mb-4 font-mono text-[10px]">Pseudo-Code Logic</h3>
-                        <pre id="json" class="text-indigo-400 text-xs font-mono whitespace-pre-wrap"></pre>
+                    <div class="bg-slate-900 p-6 rounded-2xl shadow-xl">
+                        <h3 class="text-slate-400 font-bold mb-4 uppercase text-[10px] tracking-widest font-mono text-indigo-400">Pseudo-Logic</h3>
+                        <pre id="logic-code" class="text-indigo-300 text-xs font-mono whitespace-pre-wrap"></pre>
                     </div>
                 </div>
-            </div>
-            <div class="mt-10 p-6 bg-amber-50 border border-amber-200 rounded-2xl">
-                <h3 class="text-amber-800 font-bold text-sm uppercase mb-2">Raw AI Explanation</h3>
-                <p id="raw-output" class="text-amber-900 text-sm italic"></p>
             </div>
         </div>
-    </div>
+    </main>
 
     <script>
+        let currentBlueprintData = null;
+
         async function generate() {
             const btn = document.getElementById('btn');
             const prompt = document.getElementById('prompt').value;
-            const resultDiv = document.getElementById('result');
-            if(!prompt) return alert("Please describe your workflow first!");
-            btn.disabled = true;
+            if(!prompt) return alert("Please enter a process description.");
+            
             btn.innerHTML = "Processing...";
+            btn.disabled = true;
+
             try {
                 const res = await fetch('/generate', {
                     method: 'POST',
@@ -153,30 +261,73 @@ HTML_TEMPLATE = """
                     body: JSON.stringify({prompt})
                 });
                 const data = await res.json();
-                if (data.raw_debug_info || data.raw_ai_text) {
-                    document.getElementById('raw-output').innerText = data.raw_debug_info || data.raw_ai_text;
-                }
-                if(!res.ok) throw new Error(data.error || "Server Error");
-                resultDiv.classList.remove('hidden');
-                document.getElementById('wf-title').innerText = data.workflow_name;
-                const stepsUl = document.getElementById('steps');
-                stepsUl.innerHTML = data.steps.map((s, i) => `
-                    <li class='flex items-center gap-4 p-3 rounded-xl hover:bg-slate-50 transition'>
-                        <span class='flex-shrink-0 w-8 h-8 rounded-full bg-indigo-100 text-indigo-600 flex items-center justify-center font-bold text-sm'>${i+1}</span>
-                        <span class='text-slate-700'>${s}</span>
-                    </li>`).join('');
-                const techDiv = document.getElementById('tech-meta');
-                techDiv.innerHTML = `
-                    <div class="text-sm text-slate-600"><b class="text-slate-800">Trigger:</b> `+data.technical_details.trigger+`</div>
-                    <div class="text-sm text-slate-600"><b class="text-slate-800">Logic:</b> `+data.technical_details.logic_type+`</div>`;
-                document.getElementById('json').innerText = data.raw_logic;
-                resultDiv.scrollIntoView({ behavior: 'smooth' });
-            } catch (err) {
-                alert("Error: " + err.message);
-                resultDiv.classList.remove('hidden');
-            } finally {
+                
+                if(data.error) throw new Error(data.error);
+
+                currentBlueprintData = data;
+                
+                document.getElementById('result').classList.remove('hidden');
+                document.getElementById('dl-btn').classList.remove('hidden');
+                
+                document.getElementById('stat-comp').innerText = data.specs.complexity;
+                document.getElementById('stat-trig').innerText = data.specs.trigger;
+                document.getElementById('stat-sec').innerText = data.specs.security;
+                document.getElementById('risk-text').innerText = data.risk;
+                document.getElementById('logic-code').innerText = data.logic;
+
+                const container = document.getElementById('phases-container');
+                container.innerHTML = data.phases.map(phase => `
+                    <div class="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm transition hover:border-indigo-200">
+                        <h3 class="font-bold text-lg text-slate-800 mb-4 border-b pb-2 flex justify-between items-center">
+                            ${phase.name}
+                            <span class="text-[10px] bg-indigo-50 text-indigo-600 px-2 py-1 rounded">PHASE</span>
+                        </h3>
+                        <div class="space-y-3">
+                            ${phase.steps.map(step => `
+                                <div class="flex items-center gap-4 p-3 bg-slate-50 rounded-xl border border-slate-100">
+                                    <span class="text-[10px] font-bold bg-white px-2 py-1 rounded shadow-sm text-indigo-600 border border-indigo-50">${step.tool}</span>
+                                    <p class="text-sm text-slate-700 flex-1">${step.desc}</p>
+                                    <span class="text-[10px] text-slate-400 font-bold uppercase">${step.role}</span>
+                                </div>
+                            `).join('')}
+                        </div>
+                    </div>
+                `).join('');
+
+                window.scrollTo({ top: document.getElementById('result').offsetTop - 20, behavior: 'smooth' });
+
+            } catch(e) { 
+                alert("Error: " + e.message); 
+            } finally { 
+                btn.innerHTML = "Generate Blueprint"; 
                 btn.disabled = false;
-                btn.innerHTML = "Build My Blueprint";
+            }
+        }
+
+        async function downloadReport() {
+            if (!currentBlueprintData) return;
+            
+            const btn = document.getElementById('dl-btn');
+            btn.innerHTML = "Generating PDF...";
+            
+            try {
+                const res = await fetch('/download_pdf', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify(currentBlueprintData)
+                });
+                const blob = await res.blob();
+                const url = window.URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = "Automation_Blueprint.pdf";
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+            } catch (err) {
+                alert("Failed to download PDF.");
+            } finally {
+                btn.innerHTML = "Download PDF";
             }
         }
     </script>
