@@ -9,7 +9,7 @@ load_dotenv()
 app = Flask(__name__)
 
 # --- CONFIG ---
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "AIzaSyDY6F3WDvBqp5hRVK7DidN1XQwYq7GYWj0")
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "ENter your api key here")
 genai.configure(api_key=GEMINI_API_KEY)
 model = genai.GenerativeModel("models/gemini-2.5-flash")
 
