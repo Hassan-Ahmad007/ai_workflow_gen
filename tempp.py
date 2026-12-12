@@ -3,7 +3,7 @@ import os
 from dotenv import load_dotenv
 
 load_dotenv()
-genai.configure(api_key=os.getenv("GEMINI_API_KEY", "AIzaSyByax9YWKaX34FmLf0Ez6GivZfhhrcHZIw"))
+genai.configure(api_key=os.getenv("GEMINI_API_KEY"))
 
 print("Listing available models...")
 for m in genai.list_models():
